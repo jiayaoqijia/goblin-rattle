@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use bin_span::{u16_at, u32_at, u64_at};
+
+/// Read a complete file header with the caller-selected ABI and byte order.
+pub fn header(xs: &[u8], big: bool, wide: bool) -> Option<(u16, u16, u64, u64, u16, u16, u32)>
+    ensures { result ≡ specs.header xs.now big wide }
+{
+    if wide {
+        if xs.len() < 64 { return None; }
+        Some((u16_at(xs, 16, big), u16_at(xs, 18, big), u64_at(xs, 24, big), u64_at(xs, 32, big),
+            u16_at(xs, 54, big), u16_at(xs, 56, big), u32_at(xs, 48, big)))
+    } else {
+        if xs.len() < 52 { return None; }
+        Some((u16_at(xs, 16, big), u16_at(xs, 18, big), u32_at(xs, 24, big) as u64, u32_at(xs, 28, big) as u64,
+            u16_at(xs, 42, big), u16_at(xs, 44, big), u32_at(xs, 36, big)))
+    }
+}
+
+pub fn program(xs: &[u8], big: bool, wide: bool) -> Option<(u32, u32, u64, u64, u64, u64, u64, u64)>
+    ensures { result ≡ specs.program xs.now big wide }
+{
+    if wide {
+        if xs.len() < 56 { return None; }
+        Some((u32_at(xs, 0, big), u32_at(xs, 4, big), u64_at(xs, 8, big), u64_at(xs, 16, big),
+            u64_at(xs, 24, big), u64_at(xs, 32, big), u64_at(xs, 40, big), u64_at(xs, 48, big)))
+    } else {
+        if xs.len() < 32 { return None; }
+        Some((u32_at(xs, 0, big), u32_at(xs, 24, big), u32_at(xs, 4, big) as u64, u32_at(xs, 8, big) as u64,
+            u32_at(xs, 12, big) as u64, u32_at(xs, 16, big) as u64, u32_at(xs, 20, big) as u64, u32_at(xs, 28, big) as u64))
+    }
+}

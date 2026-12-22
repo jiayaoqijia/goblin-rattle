@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, length, ◌+◌, ◌≡◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.bin_span.crate.given {𝓁} as ask
+use Rattle.bin_span.specs as s
+abbrev pub first : ask.first-given
+first = record {
+    loop-b = λ a. (a.pos + length a.b-iterator ≡ length a.xs.now) ×
+        (s.first a.b-iterator a.target a.pos ≡ s.first a.xs.now a.target 0);
+}

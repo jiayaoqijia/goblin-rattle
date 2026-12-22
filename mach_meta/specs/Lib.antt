@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+use Rattle.bin_span.specs as b
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+
+-- cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags
+abbrev pub header : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+header xs big wide =
+    cond (leb (cond wide 32 28) (length xs))
+        (Some (b.u32_at xs 4 big, b.u32_at xs 8 big, b.u32_at xs 12 big,
+               b.u32_at xs 16 big, b.u32_at xs 20 big, b.u32_at xs 24 big)) None
+
+abbrev pub command : Bytes → Bool → Option (ℕ × ℕ)
+command xs big =
+    let size = b.u32_at xs 4 big in
+    cond (leb 8 size && leb size (length xs)) (Some (b.u32_at xs 0 big, size)) None
+
+-- vmaddr, vmsize, fileoff, filesize, maxprot, initprot, nsects, flags
+abbrev pub segment : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+segment xs big wide =
+    cond wide
+        (cond (leb 72 (length xs)) (Some (b.u64_at xs 24 big, b.u64_at xs 32 big, b.u64_at xs 40 big,
+            b.u64_at xs 48 big, b.u32_at xs 56 big, b.u32_at xs 60 big, b.u32_at xs 64 big, b.u32_at xs 68 big)) None)
+        (cond (leb 56 (length xs)) (Some (b.u32_at xs 24 big, b.u32_at xs 28 big, b.u32_at xs 32 big,
+            b.u32_at xs 36 big, b.u32_at xs 40 big, b.u32_at xs 44 big, b.u32_at xs 48 big, b.u32_at xs 52 big)) None)

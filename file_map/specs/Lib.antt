@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- Translate a nonempty address range into a contiguous file-backed span.
+-- No permission to access memory is implied. All sums are natural numbers.
+abbrev pub offset : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+offset addr n base extent start size limit =
+    let delta = addr - base in
+    cond (ltb 0 n && leb base addr && leb (addr + n) (2 ^ 64) &&
+          leb (delta + n) extent && leb (delta + n) size && leb (start + delta + n) limit)
+         (Some (start + delta)) None

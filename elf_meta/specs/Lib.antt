@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+use Rattle.bin_span.specs as b
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+
+-- e_type, e_machine, e_entry, e_phoff, e_phentsize, e_phnum, e_flags
+abbrev pub header : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+header xs big wide =
+    let kind = b.u16_at xs 16 big in
+    let cpu = b.u16_at xs 18 big in
+    cond wide
+        (cond (leb 64 (length xs)) (Some (kind, cpu, b.u64_at xs 24 big, b.u64_at xs 32 big,
+            b.u16_at xs 54 big, b.u16_at xs 56 big, b.u32_at xs 48 big)) None)
+        (cond (leb 52 (length xs)) (Some (kind, cpu, b.u32_at xs 24 big, b.u32_at xs 28 big,
+            b.u16_at xs 42 big, b.u16_at xs 44 big, b.u32_at xs 36 big)) None)
+
+-- p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+abbrev pub program : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+program xs big wide =
+    let kind = b.u32_at xs 0 big in
+    cond wide
+        (cond (leb 56 (length xs)) (Some (kind, b.u32_at xs 4 big, b.u64_at xs 8 big, b.u64_at xs 16 big,
+            b.u64_at xs 24 big, b.u64_at xs 32 big, b.u64_at xs 40 big, b.u64_at xs 48 big)) None)
+        (cond (leb 32 (length xs)) (Some (kind, b.u32_at xs 24 big, b.u32_at xs 4 big, b.u32_at xs 8 big,
+            b.u32_at xs 12 big, b.u32_at xs 16 big, b.u32_at xs 20 big, b.u32_at xs 28 big)) None)

@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub span : Bytes → ℕ → ℕ → Option Bytes
+span xs i n = cond (leb (i + n) (length xs)) (Some (take n (drop i xs))) None
+
+abbrev pub join : Bool → ℕ → ℕ → ℕ → ℕ
+join big scale x y = cond big (x * scale + y) (y * scale + x)
+
+abbrev pub u16_at : Bytes → ℕ → Bool → ℕ
+u16_at xs i big = join big 256 (get_or xs i 0) (get_or xs (i + 1) 0)
+
+abbrev pub u32_at : Bytes → ℕ → Bool → ℕ
+u32_at xs i big = join big 65536 (u16_at xs i big) (u16_at xs (i + 2) big)
+
+abbrev pub u64_at : Bytes → ℕ → Bool → ℕ
+u64_at xs i big = join big 4294967296 (u32_at xs i big) (u32_at xs (i + 4) big)
+
+abbrev pub first : Bytes → ℕ → ℕ → ℕ
+first [] _ pos = pos
+first (b ∷ rest) target pos = cond (eqb b target) pos (first rest target (pos + 1))

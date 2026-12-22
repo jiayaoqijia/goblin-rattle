@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use bin_span::{u16_at,u32_at};
+
+/// Inspect the first eight bytes without reading any record bodies.
+pub fn identify(xs: &[u8]) -> Option<(u8, bool, bool)>
+    ensures { result ≡ specs.identify xs.now }
+{
+    if xs.len() < 8 { return None; }
+    let magic = u32_at(xs, 0, true);
+    if magic == 0x213c6172 && u32_at(xs, 4, true) == 0x63683e0a { return Some((1, false, false)); }
+    if magic == 0x7f454c46 {
+        if (xs[4] != 1 && xs[4] != 2) || (xs[5] != 1 && xs[5] != 2) || xs[6] != 1 { return None; }
+        return Some((2, xs[5] == 2, xs[4] == 2));
+    }
+    if magic == 0xfeedface { return Some((3, true, false)); }
+    if magic == 0xfeedfacf { return Some((3, true, true)); }
+    if magic == 0xcefaedfe { return Some((3, false, false)); }
+    if magic == 0xcffaedfe { return Some((3, false, true)); }
+    if u16_at(xs, 0, true) == 0x4d5a { return Some((4, false, false)); }
+    if magic == 0xcafebabe { return Some((5, false, false)); }
+    None
+}
+
+/// Table size. Count and stride are bounded by the unsigned fields in these formats.
+pub fn table(off: usize, count: u32, stride: u32, limit: usize) -> Option<usize>
+    ensures exact { result ≡ specs.table off count stride limit }
+    ensures bounded { (n : _) → result ≡ Some n → (off + n ≤ limit) × (n ≡ count * stride) }
+{
+    if stride == 0 || off > limit { return None; }
+    let size = (count as usize) * (stride as usize);
+    if size > limit - off { return None; }
+    Some(size)
+}
+
+/// Classic big-endian Mach-O fat architecture record.
+pub fn arch(xs: &[u8]) -> Option<(u32, u32, u32, u32, u32)>
+    ensures { result ≡ specs.arch xs.now }
+{
+    if xs.len() < 20 { return None; }
+    Some((u32_at(xs,0,true), u32_at(xs,4,true), u32_at(xs,8,true), u32_at(xs,12,true), u32_at(xs,16,true)))
+}

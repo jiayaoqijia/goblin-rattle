@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+use Rattle.bin_span.specs as b
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- Archive, ELF, thin Mach-O, PE, classic fat Mach-O. The two flags are the
+-- decoded byte order and word width for ELF and thin Mach-O only.
+abbrev pub identify : Bytes → Option (ℕ × Bool × Bool)
+identify xs =
+    let magic = b.u32_at xs 0 true in
+    let klass = get_or xs 4 0 in
+    let order = get_or xs 5 0 in
+    cond (ltb (length xs) 8) None
+    (cond (eqb magic 0x213c6172 && eqb (b.u32_at xs 4 true) 0x63683e0a) (Some (1, false, false))
+    (cond (eqb magic 0x7f454c46)
+        (cond ((eqb klass 1 || eqb klass 2) && (eqb order 1 || eqb order 2) && eqb (get_or xs 6 0) 1)
+            (Some (2, eqb order 2, eqb klass 2)) None)
+    (cond (eqb magic 0xfeedface) (Some (3, true, false))
+    (cond (eqb magic 0xfeedfacf) (Some (3, true, true))
+    (cond (eqb magic 0xcefaedfe) (Some (3, false, false))
+    (cond (eqb magic 0xcffaedfe) (Some (3, false, true))
+    (cond (eqb (b.u16_at xs 0 true) 0x4d5a) (Some (4, false, false))
+    (cond (eqb magic 0xcafebabe) (Some (5, false, false)) None))))))))
+
+-- A non-overflowing table may end exactly at the input limit.
+abbrev pub table : ℕ → ℕ → ℕ → ℕ → Option ℕ
+table off count stride limit =
+    cond (ltb 0 stride && leb (off + count * stride) limit) (Some (count * stride)) None
+
+abbrev pub arch : Bytes → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+arch xs =
+    cond (leb 20 (length xs)) (Some (b.u32_at xs 0 true, b.u32_at xs 4 true,
+         b.u32_at xs 8 true, b.u32_at xs 12 true, b.u32_at xs 16 true)) None

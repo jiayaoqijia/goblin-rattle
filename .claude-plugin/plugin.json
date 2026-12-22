@@ -1,0 +1,7 @@
+{
+  "name": "goblin-rattle",
+  "version": "0.1.0",
+  "description": "Inspect inert archive members and ELF, Mach-O and PE metadata in Rattle.",
+  "author": { "name": "jiayaoqijia" },
+  "license": "GPL-3.0-only"
+}

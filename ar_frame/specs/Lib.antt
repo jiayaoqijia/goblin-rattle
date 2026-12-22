@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- ASCII decimal followed by optional spaces, with a bounded accumulator.
+abbrev pub decimal : Bytes → ℕ → Bool → Bool → Option ℕ
+decimal [] v seen _ = cond seen (Some v) None
+decimal (b ∷ rest) v seen pad =
+    cond (eqb b 32) (decimal rest v seen true)
+    (cond (pad || ltb b 48 || ltb 57 b || ltb 999999999 v) None
+          (decimal rest (v * 10 + (b - 48)) true false))
+
+-- Body length and aligned start of next header, relative to the current one.
+abbrev pub member : Bytes → Option (ℕ × ℕ)
+member xs =
+    cond (leb 60 (length xs) && eqb (get_or xs 58 0) 96 && eqb (get_or xs 59 0) 10)
+    (elim (decimal (take 10 (drop 48 xs)) 0 false false) [
+      | None ↦ None
+      | Some n ↦
+          let last = 60 + n in
+          cond (leb last (length xs))
+          (cond (eqb (n % 2) 1)
+            (cond (ltb last (length xs) && eqb (get_or xs last 0) 10) (Some (n, last + 1)) None)
+            (Some (n, last))) None
+    ]) None

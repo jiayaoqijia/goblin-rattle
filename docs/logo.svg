@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="96" viewBox="0 0 320 96" role="img" aria-labelledby="title desc">
+  <title id="title">goblin-rattle</title>
+  <desc id="desc">Three offset cards with aligned byte fields and two angular ears.</desc>
+  <rect width="320" height="96" rx="16" fill="#11202e"/>
+  <g stroke="#11202e" stroke-linejoin="round" stroke-width="2">
+    <rect x="14" y="14" width="56" height="52" rx="7" fill="#44928b"/>
+    <rect x="20" y="21" width="56" height="52" rx="7" fill="#80cfbc"/>
+    <path d="M26 36 13 27 19 47 26 51V72Q26 80 34 80H74Q82 80 82 72V51L89 47 95 27 82 36V34Q82 28 74 28H34Q26 28 26 36Z" fill="#bbf2c4"/>
+  </g>
+  <path d="M34 41H74M34 68H74" stroke="#30635f" stroke-width="4" stroke-dasharray="8 3"/>
+  <path d="M35 49 49 53V60H37ZM73 49 59 53V60H71Z" fill="#11202e"/>
+  <text x="108" y="58" fill="#e8f7f2" font-family="ui-monospace,monospace" font-size="25" font-weight="700">goblin<tspan fill="#80cfbc">-rattle</tspan></text>
+</svg>

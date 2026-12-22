@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+/// Translate a nonempty, contiguous mapped range, rejecting zero-fill, truncation
+/// and addresses extending beyond the last representable 64-bit address.
+pub fn offset(addr: u64, n: usize, base: u64, extent: u64, start: u64, size: u64, limit: usize) -> Option<usize>
+    ensures exact { result ≡ specs.offset addr n base extent start size limit }
+    ensures bounded { (i : _) → result ≡ Some i → (i + n ≤ limit) × (0 < n) }
+    ensures translated { (i : _) → result ≡ Some i → (base ≤ addr) × (addr + start ≡ base + i) }
+{
+    if n == 0 || addr < base || (n - 1) as u64 > 18446744073709551615u64 - addr { return None; }
+    let delta = addr - base;
+    if delta > extent || n as u64 > extent - delta { return None; }
+    if delta > size || n as u64 > size - delta { return None; }
+    if start > limit as u64 || delta > limit as u64 - start { return None; }
+    let i = (start + delta) as usize;
+    if n > limit - i { return None; }
+    Some(i)
+}

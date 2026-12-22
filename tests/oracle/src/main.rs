@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Generate framed expected metadata from the pinned upstream parser.
+//! All input bytes are synthesized in memory. No host object files are used.
+use goblin::{mach::Mach, Object};
+use std::io::{self, Write};
+
+fn blob(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend((data.len() as u64).to_le_bytes());
+    out.extend(data);
+}
+
+fn describe(data: &[u8]) -> Vec<u8> {
+    let mut o = Vec::new();
+    macro_rules! fields {
+        ($($v:expr),+) => {$(o.extend(($v as u64).to_le_bytes());)+}
+    }
+    match Object::parse(data).expect("fixture accepted by upstream") {
+        Object::Archive(a) => {
+            fields!(1, a.len());
+            for i in 0..a.len() {
+                let m = a.get_at(i).unwrap();
+                fields!(m.header_offset, m.offset, m.size());
+                blob(&mut o, m.extended_name().as_bytes());
+                blob(&mut o, m.raw_name().as_bytes());
+                blob(
+                    &mut o,
+                    &data[m.offset as usize..m.offset as usize + m.size()],
+                );
+            }
+            fields!(a.members().len());
+            for name in a.members() {
+                blob(&mut o, name.as_bytes());
+                blob(&mut o, a.extract(name, data).unwrap());
+            }
+            for symbol in ["alpha", "absent", "omega"] {
+                blob(&mut o, a.member_of_symbol(symbol).unwrap_or("").as_bytes());
+            }
+        }
+        Object::Elf(e) => {
+            fields!(
+                2,
+                e.is_64,
+                e.little_endian,
+                e.header.e_type,
+                e.header.e_machine,
+                e.entry,
+                e.header.e_flags,
+                e.program_headers.len()
+            );
+            blob(&mut o, e.interpreter.unwrap_or("").as_bytes());
+            for p in e.program_headers {
+                fields!(
+                    p.p_type, p.p_flags, p.p_offset, p.p_vaddr, p.p_paddr, p.p_filesz, p.p_memsz,
+                    p.p_align
+                );
+                blob(
+                    &mut o,
+                    &data[p.p_offset as usize..(p.p_offset + p.p_filesz) as usize],
+                );
+            }
+        }
+        Object::Mach(Mach::Binary(m)) => {
+            let h = &m.header;
+            fields!(
+                3,
+                m.is_64,
+                m.little_endian,
+                h.cputype,
+                h.cpusubtype,
+                h.filetype,
+                h.flags,
+                h.ncmds,
+                h.sizeofcmds
+            );
+            for c in m.load_commands {
+                fields!(c.command.cmd(), c.command.cmdsize());
+            }
+            fields!(m.segments.len());
+            for s in &m.segments {
+                fields!(
+                    s.vmaddr, s.vmsize, s.fileoff, s.filesize, s.maxprot, s.initprot, s.nsects,
+                    s.flags
+                );
+                blob(&mut o, s.name().unwrap().as_bytes());
+                blob(&mut o, s.data);
+            }
+        }
+        Object::Mach(Mach::Fat(f)) => {
+            fields!(5, f.narches);
+            for (idx, arch) in f.arches().unwrap().iter().enumerate() {
+                fields!(
+                    arch.cputype,
+                    arch.cpusubtype,
+                    arch.offset,
+                    arch.size,
+                    arch.align
+                );
+                blob(&mut o, arch.slice(data));
+                match f.get(idx).unwrap() {
+                    goblin::mach::SingleArch::MachO(m) => {
+                        fields!(3, m.header.cputype, m.segments.len());
+                    }
+                    goblin::mach::SingleArch::Archive(a) => {
+                        fields!(1, a.len());
+                    }
+                }
+            }
+        }
+        Object::PE(p) => {
+            let c = p.header.coff_header;
+            let w = p.header.optional_header.unwrap().windows_fields;
+            fields!(
+                4,
+                c.machine,
+                c.time_date_stamp,
+                c.characteristics,
+                p.is_lib,
+                p.is_64,
+                p.entry,
+                p.image_base,
+                w.section_alignment,
+                w.file_alignment,
+                w.size_of_image,
+                w.size_of_headers,
+                w.number_of_rva_and_sizes,
+                p.sections.len()
+            );
+            for s in p.sections {
+                fields!(
+                    s.virtual_size,
+                    s.virtual_address,
+                    s.size_of_raw_data,
+                    s.pointer_to_raw_data,
+                    s.characteristics
+                );
+                blob(&mut o, s.name().unwrap().as_bytes());
+                let i = s.pointer_to_raw_data as usize;
+                blob(&mut o, &data[i..i + s.size_of_raw_data as usize]);
+            }
+        }
+        _ => panic!("unexpected upstream object format"),
+    }
+    o
+}
+
+fn ar_member(buf: &mut Vec<u8>, name: &str, body: &[u8]) {
+    let h = format!(
+        "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}\x60\n",
+        name,
+        0,
+        0,
+        0,
+        100644,
+        body.len()
+    );
+    assert_eq!(h.len(), 60);
+    buf.extend(h.as_bytes());
+    buf.extend(body);
+    if body.len() % 2 == 1 {
+        buf.push(b'\n');
+    }
+}
+
+fn archive(i: u64) -> Vec<u8> {
+    let mut data = b"!<arch>\n".to_vec();
+    let body: Vec<_> = (0..i).map(|j| j as u8 ^ 0x37).collect();
+    let mut index = vec![0, 0, 0, 2];
+    index.extend([0; 8]);
+    index.extend(b"alpha\0omega\0");
+    ar_member(&mut data, "/", &index);
+    let first = b"first name longer than sixteen.o/\n";
+    let mut table = first.to_vec();
+    table.extend(b"second longer than sixteen.o/\n");
+    ar_member(&mut data, "//", &table);
+    ar_member(&mut data, "short.o/", &body);
+    let alpha = data.len() as u32;
+    ar_member(&mut data, "/0", b"gnu member");
+    ar_member(&mut data, &format!("/{}", first.len()), &body);
+    let mut bsd = b"an embedded file name.o\0\0".to_vec();
+    let size = bsd.len();
+    bsd.extend(b"embedded body");
+    bsd.extend(&body);
+    let omega = data.len() as u32;
+    ar_member(&mut data, &format!("#1/{size}"), &bsd);
+    ar_member(&mut data, "short.o/", b"last occurrence");
+    ar_member(&mut data, "empty.o/", &[]);
+    data[72..76].copy_from_slice(&alpha.to_be_bytes());
+    data[76..80].copy_from_slice(&omega.to_be_bytes());
+    data
+}
+
+struct Fields {
+    data: Vec<u8>,
+    big: bool,
+}
+impl Fields {
+    fn put(&mut self, off: usize, width: usize, n: u64) {
+        let s = &mut self.data[off..off + width];
+        s.copy_from_slice(&n.to_le_bytes()[..width]);
+        if self.big {
+            s.reverse();
+        }
+    }
+}
+
+fn elf(wide: bool, big: bool, i: u64) -> Vec<u8> {
+    let (h, p, w) = if wide { (64, 56, 8) } else { (52, 32, 4) };
+    let payload = h + p * 2;
+    let mut f = Fields {
+        data: vec![0; payload],
+        big,
+    };
+    f.data[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    f.data[4] += wide as u8;
+    f.data[5] += big as u8;
+    let addr = (if wide { 0x1234567800000000 } else { 0x23400000 }) + i * 4096;
+    f.put(16, 2, 2 + i % 2);
+    f.put(18, 2, if wide { 183 } else { 40 });
+    f.put(20, 4, 1);
+    f.put(24, w, addr + i % 13);
+    f.put(24 + w, w, h as u64);
+    f.put(h - 16, 4, 0x1010 + i);
+    f.put(h - 12, 2, h as u64);
+    f.put(h - 10, 2, p as u64);
+    f.put(h - 8, 2, 2);
+    f.put(h - 6, 2, if wide { 64 } else { 40 });
+    let marker = b"metadata-only\0";
+    for j in 0..2 {
+        let at = h + p * j;
+        f.put(at, 4, if j == 0 { 1 } else { 3 });
+        f.put(at + if wide { 4 } else { 24 }, 4, 4);
+        let a = at + w;
+        for (k, v) in [
+            payload as u64,
+            addr,
+            addr + 0x200,
+            marker.len() as u64,
+            marker.len() as u64 + i,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            f.put(a + w * k, w, v);
+        }
+        f.put(at + p - w, w, 1);
+    }
+    f.data.extend(marker);
+    f.data
+}
+
+fn mach(wide: bool, big: bool, i: u64) -> Vec<u8> {
+    let (h, p, w) = if wide { (32, 72, 8) } else { (28, 56, 4) };
+    let payload = h + p * 2;
+    let mut f = Fields {
+        data: vec![0; payload],
+        big,
+    };
+    f.put(0, 4, 0xfeedface + wide as u64);
+    f.put(4, 4, if wide { 0x01000007 } else { 7 });
+    f.put(8, 4, 3);
+    f.put(12, 4, 1);
+    f.put(16, 4, 2);
+    f.put(20, 4, p as u64 * 2);
+    f.put(24, 4, 0x2000 + i);
+    for j in 0..2 {
+        let at = h + j * p;
+        f.put(at, 4, if wide { 25 } else { 1 });
+        f.put(at + 4, 4, p as u64);
+        f.data[at + 8..at + 14].copy_from_slice(if j == 0 { b"__DATA" } else { b"__ZERO" });
+        let a = (if wide { 0x1_0000_0000 } else { 0x2000 }) + i * 4096 + j as u64 * 1024;
+        let sz = if j == 0 { 8 } else { 0 };
+        for (k, v) in [a, 128, payload as u64, sz].into_iter().enumerate() {
+            f.put(at + 24 + w * k, w, v);
+        }
+        f.put(at + p - 16, 4, 3);
+        f.put(at + p - 12, 4, 1);
+        f.put(at + p - 4, 4, i % 2);
+    }
+    f.data.extend(b"abcdefgh");
+    f.data
+}
+
+fn pe(wide: bool, i: u64) -> Vec<u8> {
+    let mut f = Fields {
+        data: vec![0; 1024],
+        big: false,
+    };
+    let coff = 128;
+    let opt = coff + 24;
+    let sz = if wide { 240 } else { 224 };
+    let s = opt + sz;
+    f.data[..2].copy_from_slice(b"MZ");
+    f.put(60, 4, coff as u64);
+    f.put(coff, 4, 0x4550);
+    f.put(coff + 4, 2, if wide { 0x8664 } else { 0x14c });
+    f.put(coff + 6, 2, 2);
+    f.put(coff + 8, 4, i * 0x1010);
+    f.put(coff + 20, 2, sz as u64);
+    f.put(coff + 22, 2, 2 + 0x2000 * (i % 2));
+    f.put(opt, 2, if wide { 0x20b } else { 0x10b });
+    f.put(opt + 16, 4, 4096 + i);
+    if wide {
+        f.put(opt + 24, 8, 0x140000000);
+    } else {
+        f.put(opt + 28, 4, 0x400000);
+    }
+    f.put(opt + 32, 4, 4096);
+    f.put(opt + 36, 4, 512);
+    f.put(opt + 56, 4, 12288);
+    f.put(opt + 60, 4, 512);
+    f.put(s - 132, 4, 16);
+    f.data[s..s + 5].copy_from_slice(b".data");
+    f.put(s + 8, 4, 256 + i);
+    f.put(s + 12, 4, 4096);
+    f.put(s + 16, 4, 512);
+    f.put(s + 20, 4, 512);
+    f.put(s + 36, 4, 0x40000040);
+    f.data[s + 40..s + 44].copy_from_slice(b".bss");
+    f.put(s + 48, 4, 256);
+    f.put(s + 52, 4, 8192);
+    f.put(s + 76, 4, 0xc0000080);
+    f.data[512..].fill(i as u8);
+    f.data
+}
+
+fn fat(i: u64) -> Vec<u8> {
+    let mut f = Fields {
+        data: vec![0; 48],
+        big: true,
+    };
+    f.put(0, 4, 0xcafebabe);
+    f.put(4, 4, 2);
+    for (j, bytes) in [
+        mach(false, i % 2 == 0, i),
+        if i % 2 == 0 {
+            archive(i)
+        } else {
+            mach(true, false, i)
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 8 + j * 20;
+        f.put(at, 4, if j == 0 { 7 } else { 0x01000007 });
+        f.put(at + 4, 4, 3);
+        f.put(at + 8, 4, f.data.len() as u64);
+        f.put(at + 12, 4, bytes.len() as u64);
+        f.put(at + 16, 4, 2);
+        f.data.extend(bytes);
+    }
+    f.data
+}
+
+fn main() {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut emit = |xs: Vec<u8>| {
+        let result = describe(&xs);
+        let mut pair = Vec::new();
+        blob(&mut pair, &xs);
+        blob(&mut pair, &result);
+        out.write_all(&pair).unwrap();
+    };
+    for i in 0..64 {
+        emit(archive(i));
+        emit(fat(i));
+        for wide in [false, true] {
+            for big in [false, true] {
+                emit(elf(wide, big, i));
+                emit(mach(wide, big, i));
+            }
+            emit(pe(wide, i));
+        }
+    }
+    out.flush().unwrap();
+}

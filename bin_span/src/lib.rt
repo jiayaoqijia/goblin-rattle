@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+/// Borrow an exact subrange. The length may include an entire 64-bit field.
+pub fn span(xs: &[u8], i: usize, n: usize) -> Option<&[u8]>
+    ensures exact { elim result [ None ↦ None | Some s ↦ Some s.now ] ≡ specs.span xs.now i n }
+    ensures length_ok { (s : _) → result ≡ Some s → (length s.now ≡ n) × (i + n ≤ length xs.now) }
+    ensures short { result ≡ None → length xs.now < i + n }
+{
+    if i > xs.len() || n > xs.len() - i { return None; }
+    Some(xs.split_at(i).1.split_at(n).0)
+}
+
+pub fn u16_at(xs: &[u8], i: usize, big: bool) -> u16
+    requires { i + 2 ≤ length xs.now }
+    ensures { result ≡ specs.u16_at xs.now i big }
+{
+    let x = xs[i] as u16;
+    let y = xs[i + 1] as u16;
+    if big { x * 256 + y } else { y * 256 + x }
+}
+
+pub fn u32_at(xs: &[u8], i: usize, big: bool) -> u32
+    requires { i + 4 ≤ length xs.now }
+    ensures { result ≡ specs.u32_at xs.now i big }
+{
+    let x = u16_at(xs, i, big) as u32;
+    let y = u16_at(xs, i + 2, big) as u32;
+    if big { x * 65536 + y } else { y * 65536 + x }
+}
+
+pub fn u64_at(xs: &[u8], i: usize, big: bool) -> u64
+    requires { i + 8 ≤ length xs.now }
+    ensures { result ≡ specs.u64_at xs.now i big }
+{
+    let x = u32_at(xs, i, big) as u64;
+    let y = u32_at(xs, i + 4, big) as u64;
+    if big { x * 4294967296 + y } else { y * 4294967296 + x }
+}
+
+/// Position of a separator, or the full length when none is present.
+pub fn first(xs: &[u8], target: u8) -> usize
+    ensures exact { result ≡ specs.first xs.now target 0 }
+    ensures bounded { result ≤ length xs.now }
+{
+    let mut pos = 0usize;
+    for &b in xs {
+        if b == target { return pos; }
+        pos += 1;
+    }
+    pos
+}

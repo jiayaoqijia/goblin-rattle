@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "goblin",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//ar_frame",
+        "//bin_span",
+        "//elf_meta",
+        "//file_map",
+        "//format_view",
+        "//mach_meta",
+        "//pe_meta",
+    ],
+)

@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+use Rattle.bin_span.specs as b
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+
+-- COFF image header with PE signature. Machine, sections, timestamp, optional bytes, characteristics.
+abbrev pub coff : Bytes → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+coff xs =
+    cond (leb 24 (length xs) && eqb (b.u32_at xs 0 false) 0x4550)
+        (Some (b.u16_at xs 4 false, b.u16_at xs 6 false, b.u32_at xs 8 false,
+               b.u16_at xs 20 false, b.u16_at xs 22 false)) None
+
+-- PE32 and PE32+ fixed fields with the specified data-directory count.
+abbrev pub optional : Bytes → Option (Bool × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+optional xs =
+    let magic = b.u16_at xs 0 false in
+    let wide = eqb magic 0x20b in
+    let base = cond wide (b.u64_at xs 24 false) (b.u32_at xs 28 false) in
+    let dirs = cond wide (b.u32_at xs 108 false) (b.u32_at xs 92 false) in
+    cond ((wide || eqb magic 0x10b) && leb (cond wide 112 96) (length xs))
+        (Some (wide, b.u32_at xs 16 false, base, b.u32_at xs 32 false, b.u32_at xs 36 false,
+               b.u32_at xs 56 false, b.u32_at xs 60 false, dirs)) None
+
+abbrev pub section : Bytes → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+section xs = cond (leb 40 (length xs)) (Some (b.u32_at xs 8 false, b.u32_at xs 12 false,
+    b.u32_at xs 16 false, b.u32_at xs 20 false, b.u32_at xs 36 false)) None

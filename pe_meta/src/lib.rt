@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use bin_span::{u16_at, u32_at, u64_at};
+
+pub fn coff(xs: &[u8]) -> Option<(u16, u16, u32, u16, u16)>
+    ensures { result ≡ specs.coff xs.now }
+{
+    if xs.len() < 24 || u32_at(xs, 0, false) != 0x4550 { return None; }
+    Some((u16_at(xs, 4, false), u16_at(xs, 6, false), u32_at(xs, 8, false),
+        u16_at(xs, 20, false), u16_at(xs, 22, false)))
+}
+
+pub fn optional(xs: &[u8]) -> Option<(bool, u32, u64, u32, u32, u32, u32, u32)>
+    ensures { result ≡ specs.optional xs.now }
+{
+    if xs.len() < 96 { return None; }
+    let magic = u16_at(xs, 0, false);
+    let wide = magic == 0x20b;
+    if wide {
+        if xs.len() < 112 { return None; }
+    } else if magic != 0x10b { return None; }
+    let base = if wide { u64_at(xs, 24, false) } else { u32_at(xs, 28, false) as u64 };
+    let dirs = if wide { u32_at(xs, 108, false) } else { u32_at(xs, 92, false) };
+    Some((wide, u32_at(xs, 16, false), base, u32_at(xs, 32, false), u32_at(xs, 36, false),
+        u32_at(xs, 56, false), u32_at(xs, 60, false), dirs))
+}
+
+/// Decode VirtualSize, VirtualAddress, raw size, raw pointer and characteristics.
+pub fn section(xs: &[u8]) -> Option<(u32, u32, u32, u32, u32)>
+    ensures { result ≡ specs.section xs.now }
+{
+    if xs.len() < 40 { return None; }
+    Some((u32_at(xs, 8, false), u32_at(xs, 12, false), u32_at(xs, 16, false),
+        u32_at(xs, 20, false), u32_at(xs, 36, false)))
+}
