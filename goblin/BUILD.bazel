@@ -8,6 +8,7 @@ rattle_library(
         "//ar_frame",
         "//bin_span",
         "//elf_meta",
+        "//elf_tables",
         "//file_map",
         "//format_view",
         "//mach_meta",

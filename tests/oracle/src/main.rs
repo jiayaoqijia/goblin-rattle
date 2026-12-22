@@ -48,6 +48,43 @@ fn describe(data: &[u8]) -> Vec<u8> {
                 e.program_headers.len()
             );
             blob(&mut o, e.interpreter.unwrap_or("").as_bytes());
+            fields!(e.section_headers.len(), e.syms.len());
+            for h in &e.section_headers {
+                fields!(
+                    h.sh_name,
+                    h.sh_type,
+                    h.sh_flags,
+                    h.sh_addr,
+                    h.sh_offset,
+                    h.sh_size,
+                    h.sh_link,
+                    h.sh_info,
+                    h.sh_addralign,
+                    h.sh_entsize
+                );
+                blob(&mut o, e.shdr_strtab.get_at(h.sh_name).unwrap().as_bytes());
+                if h.sh_type != 0 {
+                    if let Some(r) = h.file_range() {
+                        blob(&mut o, &data[r]);
+                    }
+                }
+            }
+            for sym in e.syms.iter() {
+                fields!(
+                    sym.st_name,
+                    sym.st_info,
+                    sym.st_other,
+                    sym.st_shndx,
+                    sym.st_value,
+                    sym.st_size,
+                    sym.st_bind(),
+                    sym.st_type(),
+                    sym.st_visibility(),
+                    sym.is_function(),
+                    sym.is_import()
+                );
+                blob(&mut o, e.strtab.get_at(sym.st_name).unwrap().as_bytes());
+            }
             for p in e.program_headers {
                 fields!(
                     p.p_type, p.p_flags, p.p_offset, p.p_vaddr, p.p_paddr, p.p_filesz, p.p_memsz,
@@ -108,7 +145,8 @@ fn describe(data: &[u8]) -> Vec<u8> {
         }
         Object::PE(p) => {
             let c = p.header.coff_header;
-            let w = p.header.optional_header.unwrap().windows_fields;
+            let opt = p.header.optional_header.unwrap();
+            let w = opt.windows_fields;
             fields!(
                 4,
                 c.machine,
@@ -125,6 +163,15 @@ fn describe(data: &[u8]) -> Vec<u8> {
                 w.number_of_rva_and_sizes,
                 p.sections.len()
             );
+            for dir in opt
+                .data_directories
+                .data_directories
+                .iter()
+                .take(w.number_of_rva_and_sizes as usize)
+            {
+                let d = dir.map(|(_, pair)| pair).unwrap_or_default();
+                fields!(d.virtual_address, d.size);
+            }
             for s in p.sections {
                 fields!(
                     s.virtual_size,
@@ -308,7 +355,13 @@ fn pe(wide: bool, i: u64) -> Vec<u8> {
     f.put(opt + 36, 4, 512);
     f.put(opt + 56, 4, 12288);
     f.put(opt + 60, 4, 512);
-    f.put(s - 132, 4, 16);
+    if i % 3 != 0 {
+        f.put(s - 132, 4, 16);
+        f.put(s - 128 + 7 * 8, 4, 0x1020 + i);
+        f.put(s - 128 + 7 * 8 + 4, 4, 11);
+        f.put(s - 128 + 12 * 8, 4, 0x1080 + i);
+        f.put(s - 128 + 12 * 8 + 4, 4, 24);
+    }
     f.data[s..s + 5].copy_from_slice(b".data");
     f.put(s + 8, 4, 256 + i);
     f.put(s + 12, 4, 4096);
@@ -352,6 +405,88 @@ fn fat(i: u64) -> Vec<u8> {
     f.data
 }
 
+fn relocatable(wide: bool, big: bool, i: u64) -> Vec<u8> {
+    let (h, sh, sym, w) = if wide {
+        (64, 64, 24, 8)
+    } else {
+        (52, 40, 16, 4)
+    };
+    let mut f = Fields {
+        data: vec![0; h + sh * 6],
+        big,
+    };
+    f.data[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    f.data[4] += wide as u8;
+    f.data[5] += big as u8;
+    f.put(16, 2, 1);
+    f.put(18, 2, if wide { 183 } else { 40 });
+    f.put(20, 4, 1);
+    f.put(24 + 2 * w, w, h as u64);
+    f.put(h - 12, 2, h as u64);
+    f.put(h - 6, 2, sh as u64);
+    f.put(h - 4, 2, 6);
+    f.put(h - 2, 2, if i % 2 == 0 { 5 } else { 65535 });
+    if i % 2 != 0 {
+        f.put(h + 8 + 4 * w, 4, 5);
+    }
+    let data = f.data.len();
+    f.data.extend(b"inspected only!!");
+    let strings = f.data.len();
+    f.data.extend(b"\0local_name\0external_name\0weak_name\0");
+    let st_len = f.data.len() - strings;
+    let shnames = f.data.len();
+    f.data
+        .extend(b"\0.data\0.bss\0.strtab\0.symtab\0.shstrtab\0");
+    let sh_len = f.data.len() - shnames;
+    while f.data.len() % 8 != 0 {
+        f.data.push(0);
+    }
+    let syms = f.data.len();
+    f.data.resize(syms + sym * 4, 0);
+    let high = if wide { 1u64 << 40 } else { 1u64 << 22 };
+    for (j, (name, kind, flags, offset, len, link, info, stride)) in [
+        (1, 1, 3, data, 16, 0, 0, 0),
+        (7, 8, 3, syms, 1000 + i as usize, 0, 0, 0),
+        (12, 3, 0, strings, st_len, 0, 0, 0),
+        (20, 2, 0, syms, sym * 4, 3, 2, sym),
+        (28, 3, 0, shnames, sh_len, 0, 0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = h + sh * (j + 1);
+        f.put(p, 4, name);
+        f.put(p + 4, 4, kind);
+        f.put(p + 8, w, flags);
+        f.put(p + 8 + w, w, if kind == 1 { high + i } else { 0 });
+        f.put(p + 8 + 2 * w, w, offset as u64);
+        f.put(p + 8 + 3 * w, w, len as u64);
+        f.put(p + 8 + 4 * w, 4, link);
+        f.put(p + 12 + 4 * w, 4, info);
+        f.put(p + 16 + 4 * w, w, if kind == 2 { w as u64 } else { 1 });
+        f.put(p + 16 + 5 * w, w, stride as u64);
+    }
+    for (j, (name, info, section, val, size)) in [
+        (1, 1, 1, high + i, 5),
+        (12, 0x12, 0, 0, 0),
+        (26, 0x21, if i % 2 == 0 { 0 } else { 2 }, i % 2, high + 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = syms + sym * (j + 1);
+        f.put(p, 4, name);
+        let meta = if wide { p + 4 } else { p + 12 };
+        let value = if wide { p + 8 } else { p + 4 };
+        f.put(meta, 1, info);
+        f.put(meta + 1, 1, i + j as u64);
+        f.put(meta + 2, 2, section);
+        f.put(value, w, val);
+        f.put(value + w, w, size);
+    }
+    f.data
+}
+
 fn main() {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut emit = |xs: Vec<u8>| {
@@ -367,6 +502,7 @@ fn main() {
         for wide in [false, true] {
             for big in [false, true] {
                 emit(elf(wide, big, i));
+                emit(relocatable(wide, big, i));
                 emit(mach(wide, big, i));
             }
             emit(pe(wide, i));

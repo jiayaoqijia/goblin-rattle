@@ -59,6 +59,42 @@ fn compare(xs: &[u8], mut expected: Expected, case: usize) -> usize {
                 e.program_headers.len()
             );
             assert_eq!(e.interpreter.unwrap_or("").as_bytes(), expected.blob());
+            let table = e.tables().expect("ELF section metadata");
+            same!(table.section_headers.len(), table.syms.len());
+            for h in &table.section_headers {
+                same!(
+                    h.sh_name,
+                    h.sh_type,
+                    h.sh_flags,
+                    h.sh_addr,
+                    h.sh_offset,
+                    h.sh_size,
+                    h.sh_link,
+                    h.sh_info,
+                    h.sh_addralign,
+                    h.sh_entsize
+                );
+                assert_eq!(h.name.as_bytes(), expected.blob());
+                if let Some(data) = h.data {
+                    assert_eq!(data, expected.blob());
+                }
+            }
+            for sym in &table.syms {
+                same!(
+                    sym.st_name,
+                    sym.st_info,
+                    sym.st_other,
+                    sym.st_shndx,
+                    sym.st_value,
+                    sym.st_size,
+                    sym.st_bind(),
+                    sym.st_type(),
+                    sym.st_visibility(),
+                    sym.is_function(),
+                    sym.is_import()
+                );
+                assert_eq!(sym.name.as_bytes(), expected.blob());
+            }
             for p in &e.program_headers {
                 same!(
                     p.p_type, p.p_flags, p.p_offset, p.p_vaddr, p.p_paddr, p.p_filesz, p.p_memsz,
@@ -158,7 +194,9 @@ fn compare(xs: &[u8], mut expected: Expected, case: usize) -> usize {
                 p.directories.len(),
                 p.sections.len()
             );
-            assert!(p.directories.iter().all(|v| *v == (0, 0)));
+            for &(address, length) in &p.directories {
+                same!(address, length);
+            }
             for s in &p.sections {
                 same!(
                     s.virtual_size,
@@ -282,7 +320,242 @@ fn boundaries() {
     }
 }
 
+fn append_member(out: &mut Vec<u8>, name: &str, body: &[u8]) {
+    let mut raw = [32; 60];
+    raw[..name.len()].copy_from_slice(name.as_bytes());
+    let n = body.len().to_string();
+    raw[48..48 + n.len()].copy_from_slice(n.as_bytes());
+    raw[58..].copy_from_slice(b"\x60\n");
+    out.extend(raw);
+    out.extend(body);
+    if body.len() % 2 != 0 {
+        out.push(b'\n');
+    }
+}
+
+fn archive_cases() {
+    let header = b"!<arch>\n";
+    let mut names = header.to_vec();
+    append_member(&mut names, "//", b"__.SYMDEF/\nother/\n\xff\n");
+    append_member(&mut names, "__.SYMDEF/", b"ordinary");
+    append_member(&mut names, "/0", b"gnu");
+    append_member(&mut names, "0", b"numeric");
+    append_member(&mut names, "/11", b"string");
+    let archive = Archive::parse(&names).unwrap();
+    assert_eq!(archive.get_at(0).unwrap().extended_name(), "__.SYMDEF");
+    assert_eq!(archive.get_at(1).unwrap().extended_name(), "__.SYMDEF");
+    assert_eq!(archive.extract("__.SYMDEF"), Some(b"gnu".as_slice()));
+    assert_eq!(archive.extract("0"), Some(b"numeric".as_slice()));
+    assert_eq!(archive.extract("other"), Some(b"string".as_slice()));
+    for (label, body) in [
+        ("#1/9", b"__.SYMDEF!".as_slice()),
+        ("#1/3", b"a\0b!"),
+        ("#1/3", b"abc"),
+    ] {
+        let mut raw = header.to_vec();
+        append_member(&mut raw, label, body);
+        assert!(Archive::parse(&raw).is_none());
+    }
+    for (pool, key) in [
+        (b"one/\n".as_slice(), "/1"),
+        (b"one/\n", "/5"),
+        (b"one/", "/0"),
+        (b"/\n", "/0"),
+        (b"\xff\n", "/0"),
+    ] {
+        let mut raw = header.to_vec();
+        append_member(&mut raw, "//", pool);
+        append_member(&mut raw, key, b"body");
+        assert!(Archive::parse(&raw).is_none());
+    }
+    let mut indexed = header.to_vec();
+    let mut index = vec![0, 0, 0, 3];
+    index.extend([0; 12]);
+    index.extend(b"original\0twice\0twice\0");
+    append_member(&mut indexed, "/", &index);
+    let first = indexed.len() as u32;
+    append_member(&mut indexed, "same/", b"old");
+    append_member(&mut indexed, "same/", b"new");
+    let third = indexed.len() as u32;
+    append_member(&mut indexed, "third/", b"other");
+    indexed[72..76].copy_from_slice(&first.to_be_bytes());
+    indexed[76..80].copy_from_slice(&first.to_be_bytes());
+    indexed[80..84].copy_from_slice(&third.to_be_bytes());
+    let a = Archive::parse(&indexed).unwrap();
+    assert_eq!(a.symbol_member("original").unwrap().data, b"old");
+    assert_eq!(
+        a.extract(a.member_of_symbol("original").unwrap()),
+        Some(b"new".as_slice())
+    );
+    assert_eq!(a.member_of_symbol("twice"), Some("third"));
+    for bad in [first + 60, u32::MAX] {
+        indexed[72..76].copy_from_slice(&bad.to_be_bytes());
+        assert!(Archive::parse(&indexed).is_none());
+    }
+}
+
+fn fat_cases(xs: &[u8]) {
+    use goblin::{MultiArch, SingleArch};
+    let second = u32::from_be_bytes(xs[36..40].try_into().unwrap()) as usize;
+    for bad in [b"!<arch>\n".as_slice(), b"unknown bytes...", &xs[..16]] {
+        let mut changed = xs[..second].to_vec();
+        changed.extend(bad);
+        changed[40..44].copy_from_slice(&(bad.len() as u32).to_be_bytes());
+        let f = MultiArch::parse(&changed).unwrap();
+        assert!(matches!(f.get(0), Some(SingleArch::MachO(_))));
+        assert!(f.get(1).is_none());
+    }
+    for (off, val) in [(36, second as u32 - 1), (36, 28), (40, u32::MAX), (44, 32)] {
+        let mut changed = xs.to_vec();
+        changed[off..off + 4].copy_from_slice(&val.to_be_bytes());
+        assert!(MultiArch::parse(&changed).is_none());
+    }
+}
+
+fn pe_cases(xs: &[u8]) {
+    use goblin::PE;
+    let pe = PE::parse(xs).unwrap();
+    let table = 152 + if pe.is_64 { 240 } else { 224 };
+    let mut changed = xs.to_vec();
+    let mut set = |off: usize, start: u32| {
+        changed.copy_from_slice(xs);
+        changed[off..off + 4].copy_from_slice(&start.to_le_bytes());
+        changed.clone()
+    };
+    assert_eq!(
+        PE::parse(&set(table + 20, 0)).unwrap().at_rva(4096, 2),
+        None
+    );
+    assert_eq!(PE::parse(&set(table + 12, 0)).unwrap().at_rva(0, 2), None);
+    assert!(PE::parse(&set(table - 132, 17)).is_none());
+    assert!(PE::parse(&set(table + 8, 0))
+        .unwrap()
+        .at_rva(4096, 512)
+        .is_some());
+    assert!(PE::parse(&set(table + 8, 1024))
+        .unwrap()
+        .at_rva(4096, 513)
+        .is_none());
+    changed[148..150].copy_from_slice(&32u16.to_le_bytes());
+    assert!(PE::parse(&changed).is_none());
+    let mut overlay = xs.to_vec();
+    for (off, v) in [(8, 1u32), (48, 4), (52, 4096), (56, 4), (60, 520)] {
+        overlay[table + off..table + off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    overlay[512] = 3;
+    overlay[520..524].copy_from_slice(b"next");
+    let parsed = PE::parse(&overlay).unwrap();
+    assert_eq!(parsed.at_rva(4096, 1), Some([3].as_slice()));
+    assert_eq!(parsed.at_rva(4096, 4), Some(b"next".as_slice()));
+}
+
+fn mach_cases() {
+    use goblin::MachO;
+    // A 32-bit little-endian opaque command followed by a segment with one section.
+    let mut xs = vec![0; 28 + 8 + 56 + 68 + 1];
+    for (off, v) in [
+        (0, 0xfeedfaceu32),
+        (16, 2),
+        (20, 132),
+        (28, 0x1234),
+        (32, 8),
+        (36, 1),
+        (40, 124),
+        (84, 1),
+    ] {
+        xs[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let obj = MachO::parse(&xs).unwrap();
+    assert_eq!(obj.segments.len(), 1);
+    assert_eq!(obj.segments[0].nsects, 1);
+    assert_eq!(obj.load_commands[0].cmd, 0x1234);
+    for (off, v) in [(36, 25u32), (20, 133), (84, 2), (40, 123)] {
+        let mut bad = xs.clone();
+        bad[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        assert!(MachO::parse(&bad).is_none());
+    }
+}
+
+fn section_cases(xs: &[u8]) {
+    use goblin::Elf;
+    let e = Elf::parse(xs).unwrap();
+    let (h, stride, w) = if e.is_64 { (64, 64, 8) } else { (52, 40, 4) };
+    let table = e.tables().unwrap();
+    assert_eq!(table.section_headers[2].data, None);
+    assert_eq!(table.syms[1].name, "local_name");
+    assert!(table.syms[2].is_import() && table.syms[2].is_function());
+    let mut changed = xs.to_vec();
+    // Exercise extended section counts independently of the string table index.
+    let set = |dest: &mut [u8], pos: usize, width: usize, n: u8| {
+        dest[pos..pos + width].fill(0);
+        let last = if e.little_endian {
+            pos
+        } else {
+            pos + width - 1
+        };
+        dest[last] = n;
+    };
+    set(&mut changed, h - 4, 2, 0);
+    set(&mut changed, h + 8 + 3 * w, w, 6);
+    let count = Elf::parse(&changed)
+        .unwrap()
+        .tables()
+        .unwrap()
+        .section_headers
+        .len();
+    assert_eq!(count, 6);
+    changed.copy_from_slice(xs);
+    // A second, shorter static table comes before the actual one.
+    changed.copy_within(h + 4 * stride..h + 5 * stride, h + stride);
+    let row = if e.is_64 { 24 } else { 16 };
+    set(&mut changed, h + stride + 8 + 3 * w, w, row);
+    assert_eq!(
+        Elf::parse(&changed).unwrap().tables().unwrap().syms.len(),
+        4
+    );
+    let first_named = table.section_headers[4].sh_offset as usize + row as usize;
+    changed.copy_from_slice(xs);
+    set(&mut changed, first_named, 4, 7);
+    assert_eq!(
+        Elf::parse(&changed).unwrap().tables().unwrap().syms[1].name,
+        "name"
+    );
+    let index = first_named + if e.is_64 { 6 } else { 14 };
+    set(&mut changed, index, 2, 55);
+    assert_eq!(
+        Elf::parse(&changed).unwrap().tables().unwrap().syms[1].st_shndx,
+        55
+    );
+    changed[index..index + 2].fill(255);
+    assert!(Elf::parse(&changed).unwrap().tables().is_none());
+    changed.copy_from_slice(xs);
+    let position = h + 4 * stride + 8 + 4 * w;
+    changed[position..position + 4].fill(0);
+    assert!(Elf::parse(&changed).unwrap().tables().is_none());
+    let bytes = table.section_headers[3].sh_offset as usize;
+    changed.copy_from_slice(xs);
+    changed[bytes + 1] = 255;
+    assert!(Elf::parse(&changed).unwrap().tables().is_none());
+    for i in 0..64 {
+        let bytes = &[0; 64][..i];
+        assert_eq!(
+            elf_tables::section(bytes, false, e.is_64).is_some(),
+            i >= stride
+        );
+        assert_eq!(
+            elf_tables::symbol(bytes, true, e.is_64).is_some(),
+            i >= if e.is_64 { 24 } else { 16 }
+        );
+    }
+    assert_eq!(elf_tables::name_size(b"abc\0", 1, 2), Some(2));
+    assert_eq!(elf_tables::name_size(b"abc\0", 1, 1), None);
+    assert_eq!(elf_tables::name_size(b"abc", 1, 8), None);
+    assert_eq!(elf_tables::name_size(b"abc", usize::MAX, 8), None);
+}
+
 fn main() {
+    archive_cases();
+    mach_cases();
     boundaries();
     let data = std::fs::read(std::env::args().nth(1).expect("expected fixture path")).unwrap();
     let mut cases = Expected(&data);
@@ -291,17 +564,49 @@ fn main() {
         let xs = cases.blob();
         let answer = Expected(cases.blob());
         let k = compare(xs, answer, counts.iter().sum());
-        if counts[k] < 4 {
-            for i in 0..xs.len() {
-                let prefix = Object::parse(&xs[..i]);
-                if k != 0 {
-                    assert!(prefix.is_none(), "unexpected prefix {i} in kind {k}");
+        if counts[k] < 8 {
+            match Object::parse(xs).unwrap() {
+                Object::Archive(a) => {
+                    // The symbol index requires both alpha and omega before lookup succeeds.
+                    let valid = [
+                        a.get_at(4).unwrap().header_offset,
+                        a.get_at(5).unwrap().header_offset,
+                    ];
+                    for i in 0..xs.len() {
+                        assert_eq!(
+                            Object::parse(&xs[..i]).is_some(),
+                            valid.contains(&i),
+                            "ar prefix {i}"
+                        );
+                    }
+                }
+                Object::Elf(e) if e.e_type == 1 => {
+                    section_cases(xs);
+                    for i in 0..xs.len() {
+                        assert!(goblin::Elf::parse(&xs[..i])
+                            .and_then(|e| e.tables())
+                            .is_none());
+                    }
+                }
+                obj => {
+                    if matches!(obj, Object::PE(_)) {
+                        pe_cases(xs);
+                    }
+                    if matches!(obj, Object::Fat(_)) {
+                        fat_cases(xs);
+                    }
+                    for i in 0..xs.len() {
+                        assert!(
+                            Object::parse(&xs[..i]).is_none(),
+                            "unexpected prefix {i} in kind {k}"
+                        );
+                    }
                 }
             }
         }
         counts[k] += 1;
     }
-    assert_eq!(counts, [64, 256, 256, 128, 64]);
+    assert_eq!(counts, [64, 512, 256, 128, 64]);
     println!(
         "{} passed, 0 failed (upstream archive/ELF/Mach-O/PE/fat {:?})",
         counts.iter().sum::<usize>(),

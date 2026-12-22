@@ -98,13 +98,14 @@ impl<'a> Archive<'a> {
                     };
                     if name.is_empty()
                         || name.contains('\0')
-                        || matches!(
-                            name,
-                            "__.SYMDEF"
-                                | "__.SYMDEF SORTED"
-                                | "__.SYMDEF_64"
-                                | "__.SYMDEF_64 SORTED"
-                        )
+                        || (skip > 0
+                            && matches!(
+                                name,
+                                "__.SYMDEF"
+                                    | "__.SYMDEF SORTED"
+                                    | "__.SYMDEF_64"
+                                    | "__.SYMDEF_64 SORTED"
+                            ))
                     {
                         return None;
                     }
@@ -183,7 +184,12 @@ impl<'a> Archive<'a> {
         self.named.keys().copied().collect()
     }
     pub fn member_of_symbol(&self, name: &str) -> Option<&'a str> {
-        Some(self.get_at(*self.symbols.get(name)?)?.name)
+        Some(self.symbol_member(name)?.name)
+    }
+
+    /// Follow a SysV symbol directly to its indexed member despite duplicate names.
+    pub fn symbol_member(&self, name: &str) -> Option<&Member<'a>> {
+        self.get_at(*self.symbols.get(name)?)
     }
 }
 
@@ -533,7 +539,7 @@ impl<'a> PE<'a> {
 
     /// Map a complete file-backed range in one section. Excludes headers and raw tail padding.
     pub fn at_rva(&self, rva: u32, len: usize) -> Option<&'a [u8]> {
-        if len > (1usize << 32) - rva as usize {
+        if rva < self.size_of_headers || len > (1usize << 32) - rva as usize {
             return None;
         }
         self.sections.iter().find_map(|s| {
@@ -542,15 +548,19 @@ impl<'a> PE<'a> {
             } else {
                 s.size_of_raw_data
             };
-            mapped(
-                self.file,
+            let offset = file_map::offset(
                 rva as u64,
                 len,
                 s.virtual_address as u64,
                 extent as u64,
                 s.pointer_to_raw_data as u64,
                 s.size_of_raw_data as u64,
-            )
+                self.file.len(),
+            )?;
+            if offset < self.size_of_headers as usize {
+                return None;
+            }
+            span(self.file, offset, len)
         })
     }
 }
@@ -608,6 +618,9 @@ impl<'a> MultiArch<'a> {
 
     pub fn get(&self, index: usize) -> Option<SingleArch<'a>> {
         let xs = self.arches.get(index)?.data;
+        if xs.len() < 16 {
+            return None;
+        }
         match format_view::identify(xs)?.0 {
             1 => Archive::parse(xs).map(SingleArch::Archive),
             3 => MachO::parse(xs).map(SingleArch::MachO),
@@ -639,5 +652,205 @@ impl<'a> Object<'a> {
             5 => MultiArch::parse(xs).map(Self::Fat),
             _ => None,
         }
+    }
+}
+
+/// Native ELF sections and the last static symbol table. Lookup is explicit
+/// and independent from the program-header reader in Elf::parse.
+#[derive(Debug)]
+pub struct ElfTables<'a> {
+    pub section_headers: Vec<SectionHeader<'a>>,
+    pub syms: Vec<Sym<'a>>,
+}
+
+#[derive(Debug)]
+pub struct SectionHeader<'a> {
+    pub name: &'a str,
+    pub sh_name: u32,
+    pub sh_type: u32,
+    pub sh_flags: u64,
+    pub sh_addr: u64,
+    pub sh_offset: u64,
+    pub sh_size: u64,
+    pub sh_link: u32,
+    pub sh_info: u32,
+    pub sh_addralign: u64,
+    pub sh_entsize: u64,
+    /// None for SHT_NULL and SHT_NOBITS.
+    pub data: Option<&'a [u8]>,
+}
+
+#[derive(Debug)]
+pub struct Sym<'a> {
+    pub name: &'a str,
+    pub st_name: u32,
+    pub st_info: u8,
+    pub st_other: u8,
+    pub st_shndx: u16,
+    pub st_value: u64,
+    pub st_size: u64,
+}
+
+impl Sym<'_> {
+    fn attributes(&self) -> (u8, u8, u8, bool, bool) {
+        elf_tables::attributes(self.st_info, self.st_other, self.st_value)
+    }
+    pub fn st_bind(&self) -> u8 {
+        self.attributes().0
+    }
+    pub fn st_type(&self) -> u8 {
+        self.attributes().1
+    }
+    pub fn st_visibility(&self) -> u8 {
+        self.attributes().2
+    }
+    pub fn is_function(&self) -> bool {
+        self.attributes().3
+    }
+    /// Upstream Sym's binding-and-zero-value heuristic, independent of st_shndx.
+    pub fn is_import(&self) -> bool {
+        self.attributes().4
+    }
+}
+
+fn strings<'a>(headers: &[SectionHeader<'a>], index: u32) -> Option<&'a [u8]> {
+    let h = headers.get(index as usize)?;
+    if h.sh_type != 3 {
+        return None;
+    }
+    let data = h.data?;
+    if !data.is_empty() && (data.first() != Some(&0) || data.last() != Some(&0)) {
+        return None;
+    }
+    Some(data)
+}
+
+fn name_at(data: &[u8], offset: u32) -> Option<&str> {
+    if offset == 0 {
+        return Some("");
+    }
+    let n = elf_tables::name_size(data, offset as usize, MAX_NAME as u32)?;
+    text(span(data, offset as usize, n)?)
+}
+
+fn static_symbols<'a>(
+    headers: &[SectionHeader<'a>],
+    big: bool,
+    wide: bool,
+) -> Option<Vec<Sym<'a>>> {
+    let mut out = Vec::new();
+    let Some(sym) = headers.iter().rfind(|h| h.sh_type == 2) else {
+        return Some(out);
+    };
+    let names = strings(headers, sym.sh_link)?;
+    let bytes = sym.data?;
+    let stride = if wide { 24 } else { 16 };
+    if sym.sh_entsize != stride as u64
+        || bytes.len() % stride != 0
+        || bytes.len() / stride > MAX_RECORDS
+    {
+        return None;
+    }
+    for row in bytes.chunks_exact(stride) {
+        let (st_name, st_info, st_other, st_shndx, st_value, st_size) =
+            elf_tables::symbol(row, big, wide)?;
+        if st_shndx == 0xffff {
+            return None;
+        }
+        let name = name_at(names, st_name)?;
+        out.push(Sym {
+            name,
+            st_name,
+            st_info,
+            st_other,
+            st_shndx,
+            st_value,
+            st_size,
+        });
+    }
+    Some(out)
+}
+
+impl<'a> Elf<'a> {
+    /// Read section headers, linked section names and the final SHT_SYMTAB.
+    /// No compressed-section expansion or dynamic symbol lookup is performed.
+    pub fn tables(&self) -> Option<ElfTables<'a>> {
+        let xs = self.file;
+        let (_, big, wide) = format_view::identify(xs)?;
+        let (off, stride, count, names) = elf_tables::directory(xs, big, wide)?;
+        let mut section_headers = Vec::new();
+        if off == 0 {
+            if count != 0 || names != 0 {
+                return None;
+            }
+            return Some(ElfTables {
+                section_headers,
+                syms: Vec::new(),
+            });
+        }
+        let size = if wide { 64 } else { 40 };
+        if stride as usize != size {
+            return None;
+        }
+        let first = elf_tables::section(span(xs, off as usize, size)?, big, wide)?;
+        if first.1 != 0 {
+            return None;
+        }
+        let n = if count == 0 { first.5 } else { count as u64 };
+        if n == 0 || n > MAX_RECORDS as u64 {
+            return None;
+        }
+        let table = records(xs, off as usize, n as u32, stride as u32)?;
+        for row in table.chunks_exact(size) {
+            let (
+                sh_name,
+                sh_type,
+                sh_flags,
+                sh_addr,
+                sh_offset,
+                sh_size,
+                sh_link,
+                sh_info,
+                sh_addralign,
+                sh_entsize,
+            ) = elf_tables::section(row, big, wide)?;
+            let data = if sh_type == 0 || sh_type == 8 {
+                None
+            } else {
+                Some(span(xs, sh_offset as usize, sh_size as usize)?)
+            };
+            section_headers.push(SectionHeader {
+                name: "",
+                sh_name,
+                sh_type,
+                sh_flags,
+                sh_addr,
+                sh_offset,
+                sh_size,
+                sh_link,
+                sh_info,
+                sh_addralign,
+                sh_entsize,
+                data,
+            });
+        }
+        let names_idx = if names == 0xffff {
+            first.6
+        } else {
+            names as u32
+        };
+        let pool = if names_idx == 0 {
+            &xs[..0]
+        } else {
+            strings(&section_headers, names_idx)?
+        };
+        for h in &mut section_headers {
+            h.name = name_at(pool, h.sh_name)?;
+        }
+        let syms = static_symbols(&section_headers, big, wide)?;
+        Some(ElfTables {
+            section_headers,
+            syms,
+        })
     }
 }

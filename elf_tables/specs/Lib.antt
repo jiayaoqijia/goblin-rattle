@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+use Rattle.bin_span.specs as b
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- Section-table position, row stride, count and section-name table index.
+abbrev pub directory : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ)
+directory xs big wide =
+    cond wide
+        (cond (leb 64 (length xs))
+            (Some (b.u64_at xs 40 big, b.u16_at xs 58 big, b.u16_at xs 60 big, b.u16_at xs 62 big)) None)
+        (cond (leb 52 (length xs))
+            (Some (b.u32_at xs 32 big, b.u16_at xs 46 big, b.u16_at xs 48 big, b.u16_at xs 50 big)) None)
+
+-- Name, type, flags, address, offset, size, link, info, alignment and entry size.
+abbrev pub section : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+section xs big wide =
+    let name = b.u32_at xs 0 big in
+    let kind = b.u32_at xs 4 big in
+    cond wide
+        (cond (leb 64 (length xs))
+            (Some (name, kind, b.u64_at xs 8 big, b.u64_at xs 16 big, b.u64_at xs 24 big,
+                b.u64_at xs 32 big, b.u32_at xs 40 big, b.u32_at xs 44 big,
+                b.u64_at xs 48 big, b.u64_at xs 56 big)) None)
+        (cond (leb 40 (length xs))
+            (Some (name, kind, b.u32_at xs 8 big, b.u32_at xs 12 big, b.u32_at xs 16 big,
+                b.u32_at xs 20 big, b.u32_at xs 24 big, b.u32_at xs 28 big,
+                b.u32_at xs 32 big, b.u32_at xs 36 big)) None)
+
+-- Normalized to st_name, st_info, st_other, st_shndx, st_value, st_size.
+abbrev pub symbol : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+symbol xs big wide =
+    let name = b.u32_at xs 0 big in
+    cond wide
+        (cond (leb 24 (length xs))
+            (Some (name, get_or xs 4 0, get_or xs 5 0, b.u16_at xs 6 big,
+                   b.u64_at xs 8 big, b.u64_at xs 16 big)) None)
+        (cond (leb 16 (length xs))
+            (Some (name, get_or xs 12 0, get_or xs 13 0, b.u16_at xs 14 big,
+                   b.u32_at xs 4 big, b.u32_at xs 8 big)) None)
+
+-- Match the upstream Sym methods. Its import test looks at binding and value.
+abbrev pub attributes : ℕ → ℕ → ℕ → ℕ × ℕ × ℕ × Bool × Bool
+attributes info other value =
+    let bind = info / 16 in
+    let kind = info % 16 in
+    (bind, kind, other % 8, eqb kind 2, (eqb bind 1 || eqb bind 2) && eqb value 0)
+
+-- Offsets may refer to suffixes. Require a terminator within the table and cap.
+abbrev pub name_size : Bytes → ℕ → ℕ → Option ℕ
+name_size xs pos cap =
+    let tail = drop pos xs in
+    let checked = cond (ltb (length tail) (cap + 1)) tail (take (cap + 1) tail) in
+    let n = b.first checked 0 0 in
+    cond (ltb pos (length xs) && leb n cap && ltb n (length tail)) (Some n) None

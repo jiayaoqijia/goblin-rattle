@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use bin_span::{u16_at, u32_at, u64_at, first};
+
+pub fn directory(xs: &[u8], big: bool, wide: bool) -> Option<(u64, u16, u16, u16)>
+    ensures { result ≡ specs.directory xs.now big wide }
+{
+    if wide {
+        if xs.len() < 64 { return None; }
+        Some((u64_at(xs, 40, big), u16_at(xs, 58, big), u16_at(xs, 60, big), u16_at(xs, 62, big)))
+    } else {
+        if xs.len() < 52 { return None; }
+        Some((u32_at(xs, 32, big) as u64, u16_at(xs, 46, big), u16_at(xs, 48, big), u16_at(xs, 50, big)))
+    }
+}
+
+pub fn section(xs: &[u8], big: bool, wide: bool) -> Option<(u32, u32, u64, u64, u64, u64, u32, u32, u64, u64)>
+    ensures { result ≡ specs.section xs.now big wide }
+{
+    if wide {
+        if xs.len() < 64 { return None; }
+        Some((u32_at(xs, 0, big), u32_at(xs, 4, big), u64_at(xs, 8, big), u64_at(xs, 16, big),
+            u64_at(xs, 24, big), u64_at(xs, 32, big), u32_at(xs, 40, big), u32_at(xs, 44, big),
+            u64_at(xs, 48, big), u64_at(xs, 56, big)))
+    } else {
+        if xs.len() < 40 { return None; }
+        Some((u32_at(xs, 0, big), u32_at(xs, 4, big), u32_at(xs, 8, big) as u64,
+            u32_at(xs, 12, big) as u64, u32_at(xs, 16, big) as u64, u32_at(xs, 20, big) as u64,
+            u32_at(xs, 24, big), u32_at(xs, 28, big),
+            u32_at(xs, 32, big) as u64, u32_at(xs, 36, big) as u64))
+    }
+}
+
+pub fn symbol(xs: &[u8], big: bool, wide: bool) -> Option<(u32, u8, u8, u16, u64, u64)>
+    ensures { result ≡ specs.symbol xs.now big wide }
+{
+    if wide {
+        if xs.len() < 24 { return None; }
+        Some((u32_at(xs, 0, big), xs[4], xs[5], u16_at(xs, 6, big),
+            u64_at(xs, 8, big), u64_at(xs, 16, big)))
+    } else {
+        if xs.len() < 16 { return None; }
+        Some((u32_at(xs, 0, big), xs[12], xs[13], u16_at(xs, 14, big),
+            u32_at(xs, 4, big) as u64, u32_at(xs, 8, big) as u64))
+    }
+}
+
+pub fn attributes(info: u8, other: u8, value: u64) -> (u8, u8, u8, bool, bool)
+    ensures { result ≡ specs.attributes info other value }
+{
+    let bind = info / 16;
+    let kind = info % 16;
+    (bind, kind, other % 8, kind == 2, (bind == 1 || bind == 2) && value == 0)
+}
+
+/// Return the number of bytes before a NUL at or after pos, at most cap.
+pub fn name_size(xs: &[u8], pos: usize, cap: u32) -> Option<usize>
+    ensures exact { result ≡ specs.name_size xs.now pos cap }
+    ensures bounded { (n : _) → result ≡ Some n → (n ≤ cap) × (pos + n < length xs.now) }
+{
+    if pos >= xs.len() { return None; }
+    let tail = xs.split_at(pos).1;
+    let limit = cap as usize + 1;
+    let checked = if tail.len() < limit { tail } else { tail.split_at(limit).0 };
+    let n = first(checked, 0);
+    if n > cap as usize || n >= tail.len() { return None; }
+    Some(n)
+}

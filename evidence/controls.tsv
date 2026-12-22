@@ -1,0 +1,20 @@
+case	source	original	replacement	first open result goal
+Lose archive pad	ar_frame/src/lib.rt	Some((n, last + 1))	Some((n, last))	goal returns-clause-exact, line 36 : ⟦result ≡ specs.member xs.now⟧
+Conflate address and offset	file_map/src/lib.rt	Some(i)	Some(delta as usize)	goal returns-clause-exact, line 19 : ⟦result ≡ specs.offset addr n base extent start size limit⟧
+Read ELF64 physical address in place of virtual	elf_meta/src/lib.rt	u64_at(xs, 8, big), u64_at(xs, 16, big)	u64_at(xs, 8, big), u64_at(xs, 24, big)	goal returns, line 33 : ⟦result ≡ specs.program xs.now big wide⟧
+Substitute Mach-O command size for opcode	mach_meta/src/lib.rt	Some((u32_at(xs, 0, big), n))	Some((u32_at(xs, 4, big), n))	goal returns-clause-exact, line 23 : ⟦result ≡ specs.command xs.now big⟧
+Read PE raw size in place of pointer	pe_meta/src/lib.rt	u32_at(xs, 20, false), u32_at(xs, 36, false)	u32_at(xs, 16, false), u32_at(xs, 36, false)	goal returns, line 36 : ⟦result ≡ specs.section xs.now⟧
+Decode fat architecture offset as little endian	format_view/src/lib.rt	u32_at(xs,8,true)	u32_at(xs,8,false)	goal returns, line 43 : ⟦result ≡ specs.arch xs.now⟧
+Byte order reversed in 16-bit words	bin_span/src/lib.rt	if big { x * 256 + y } else { y * 256 + x }	if big { y * 256 + x } else { x * 256 + y }	goal returns, line 21 : ⟦result ≡ specs.u16_at xs.now i big⟧
+Reject decimal digit nine	ar_frame/src/lib.rt	b > 57	b > 56	goal returns-then-v-gt999999999, line 15 : ⟦result ≡ specs.decimal xs.now 0 false false⟧
+Accept the wrong archive trailer	ar_frame/src/lib.rt	xs[58] != 96	xs[58] != 95	goal returns-then-xs-ne10-clause-exact, line 29 : ⟦result ≡ specs.member xs.now⟧
+Require spare byte after table	format_view/src/lib.rt	if size > limit - off	if size >= limit - off	goal returns-then-size-limit-clause-exact, line 34 : ⟦result ≡ specs.table off count stride limit⟧
+Read fat size from alignment	format_view/src/lib.rt	u32_at(xs,12,true)	u32_at(xs,16,true)	goal returns, line 43 : ⟦result ≡ specs.arch xs.now⟧
+Drop exact last mapped byte	file_map/src/lib.rt	if n > limit - i	if n >= limit - i	goal returns-then-n-limit-clause-exact, line 18 : ⟦result ≡ specs.offset addr n base extent start size limit⟧
+Use ELF32 stride as header count	elf_meta/src/lib.rt	u16_at(xs, 42, big), u16_at(xs, 44, big)	u16_at(xs, 42, big), u16_at(xs, 42, big)	goal returns, line 19 : ⟦result ≡ specs.header xs.now big wide⟧
+Use Mach64 maxprot for initprot	mach_meta/src/lib.rt	u32_at(xs, 56, big), u32_at(xs, 60, big)	u32_at(xs, 56, big), u32_at(xs, 56, big)	goal returns, line 38 : ⟦result ≡ specs.segment xs.now big wide⟧
+Read PE32 directory count one word early	pe_meta/src/lib.rt	u32_at(xs, 92, false)	u32_at(xs, 88, false)	goal returns, line 27 : ⟦result ≡ specs.optional xs.now⟧
+Return zero at any delimiter	bin_span/src/lib.rt	if b == target { return pos; }	if b == target { return 0; }	goal returns-then-b-target-clause-exact, line 49 : ⟦result ≡ specs.first xs.now target 0⟧
+Read ELF64 table count from row size	elf_tables/src/lib.rt	u16_at(xs, 60, big), u16_at(xs, 62, big)	u16_at(xs, 58, big), u16_at(xs, 62, big)	goal returns, line 16 : ⟦result ≡ specs.directory xs.now big wide⟧
+Ignore weak binding in import classification	elf_tables/src/lib.rt	(bind == 1 || bind == 2) && value == 0	bind == 1 && value == 0	goal returns, line 55 : ⟦result ≡ specs.attributes info other value⟧
+Use symbol visibility in place of info	elf_tables/src/lib.rt	xs[4], xs[5], u16_at(xs, 6, big)	xs[5], xs[5], u16_at(xs, 6, big)	goal returns, line 47 : ⟦result ≡ specs.symbol xs.now big wide⟧
