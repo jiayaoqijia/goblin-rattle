@@ -113,7 +113,7 @@ fn compare(xs: &[u8], mut expected: Expected, case: usize) -> usize {
             }
             1
         }
-        Object::Mach(m) => {
+        Object::Mach(mut m) => {
             let total: usize = m.load_commands.iter().map(|c| c.bytes.len()).sum();
             same!(
                 3,
@@ -130,13 +130,51 @@ fn compare(xs: &[u8], mut expected: Expected, case: usize) -> usize {
                 same!(c.cmd, c.bytes.len());
             }
             same!(m.segments.len());
-            for s in &m.segments {
+            assert!(m.sections(m.segments.len()).is_none());
+            for (i, s) in m.segments.iter().enumerate() {
                 same!(
                     s.vmaddr, s.vmsize, s.fileoff, s.filesize, s.maxprot, s.initprot, s.nsects,
                     s.flags
                 );
                 assert_eq!(s.name, expected.blob());
                 assert_eq!(s.data, expected.blob());
+                let sections = m.sections(i).unwrap();
+                assert_eq!(sections.len(), s.nsects as usize);
+                for (k, row) in sections.iter().enumerate() {
+                    assert_eq!(row.sectname, expected.blob());
+                    assert_eq!(row.segname, expected.blob());
+                    assert_eq!(row.name().unwrap().as_bytes(), expected.blob());
+                    assert_eq!(row.segname().unwrap().as_bytes(), expected.blob());
+                    same!(
+                        row.addr, row.size, row.offset, row.align, row.reloff, row.nreloc,
+                        row.flags
+                    );
+                    assert_eq!(row.section_type(), row.flags as u8);
+                    assert_eq!(row.attributes(), row.flags & 0xffffff00);
+                    assert_eq!(row.is_zero_fill(), i == 1);
+                    let bytes = expected.blob();
+                    use goblin::MachData;
+                    match i * 3 + k {
+                        0 => {
+                            assert_eq!(row.data, MachData::File(bytes));
+                            assert_eq!(bytes, b"metadata");
+                            assert_eq!(row.relocation_bytes, Some(&[0u8; 16][..]));
+                        }
+                        1 => {
+                            assert_eq!(row.data, MachData::File(bytes));
+                            assert!(bytes.is_empty());
+                            assert_eq!(row.name().unwrap().len(), 16);
+                        }
+                        2 => {
+                            assert!(bytes.is_empty());
+                            assert_eq!(row.data, MachData::Truncated);
+                        }
+                        _ => {
+                            assert!(bytes.is_empty());
+                            assert_eq!(row.data, MachData::ZeroFill);
+                        }
+                    }
+                }
                 if s.filesize == 0 {
                     assert_eq!(m.at_vmaddr(s.vmaddr, 1), None);
                 } else {
@@ -151,6 +189,11 @@ fn compare(xs: &[u8], mut expected: Expected, case: usize) -> usize {
                         assert_eq!(m.at_vmaddr(s.vmaddr, 1), None);
                     }
                 }
+            }
+            if m.segments.first().is_some_and(|s| s.nsects > 0) {
+                m.segments.reverse();
+                assert_eq!(m.sections(0).unwrap()[0].name(), Some("__data"));
+                assert_eq!(m.sections(1).unwrap()[0].name(), Some("__bss"));
             }
             2
         }
@@ -469,6 +512,77 @@ fn mach_cases() {
     assert_eq!(obj.segments.len(), 1);
     assert_eq!(obj.segments[0].nsects, 1);
     assert_eq!(obj.load_commands[0].cmd, 0x1234);
+    let rows = obj.sections(0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name(), Some(""));
+    assert_eq!(rows[0].segname(), Some(""));
+    assert!(obj.sections(1).is_none());
+    let mut odd = xs.clone();
+    let row = 36 + 56;
+    odd[row] = 255;
+    odd[row + 16..row + 32].copy_from_slice(b"0123456789abcdef");
+    odd[row + 48..row + 52].fill(255);
+    odd[row + 52] = 1;
+    let rows = MachO::parse(&odd).unwrap().sections(0).unwrap();
+    assert_eq!(rows[0].name(), None);
+    assert_eq!(rows[0].sectname[0], 255);
+    assert_eq!(rows[0].segname(), Some("0123456789abcdef"));
+    assert!(rows[0].relocation_bytes.is_none());
+    // At EOF a zero-sized section is backed, but even one more byte
+    // makes it unavailable. The raw relocation span is checked independently.
+    let end = odd.len() as u32;
+    odd[row + 40..row + 44].copy_from_slice(&end.to_le_bytes());
+    odd[row + 48..row + 52].copy_from_slice(&(end - 7).to_le_bytes());
+    let rows = MachO::parse(&odd).unwrap().sections(0).unwrap();
+    assert_eq!(rows[0].data, goblin::MachData::File(&[]));
+    assert!(rows[0].relocation_bytes.is_none());
+    odd[row + 36] = 1;
+    odd[row + 48..row + 52].copy_from_slice(&(end - 8).to_le_bytes());
+    let rows = MachO::parse(&odd).unwrap().sections(0).unwrap();
+    assert_eq!(rows[0].data, goblin::MachData::Truncated);
+    assert_eq!(rows[0].relocation_bytes, Some(&odd[odd.len() - 8..]));
+
+    for n in 0..=80 {
+        let row = &[0; 80][..n];
+        assert_eq!(mach_sections::fields(row, true, false).is_some(), n >= 68);
+        assert_eq!(mach_sections::fields(row, false, true).is_some(), n >= 80);
+        assert_eq!(mach_sections::names(row).is_some(), n >= 32);
+    }
+    for a in 0..=16 {
+        for b in 0..=16 {
+            let mut row = [1u8; 32];
+            if a < 16 {
+                row[a] = 0;
+            }
+            if b < 16 {
+                row[16 + b] = 0;
+            }
+            assert_eq!(mach_sections::names(&row), Some((a, b)));
+        }
+    }
+    for kind in 0..=255u32 {
+        for attr in [0u32, 0xffffff00, 0x200] {
+            let flags = attr | kind;
+            let zero = matches!(kind, 1 | 12 | 18);
+            assert_eq!(mach_sections::attributes(flags), (kind as u8, attr, zero));
+            for (off, n, len) in [
+                (0, 0, 0),
+                (1, 1, 2),
+                (1, 2, 2),
+                (u32::MAX, u64::MAX, usize::MAX),
+                (1, u64::MAX, usize::MAX),
+            ] {
+                let status = if zero {
+                    1
+                } else if off as u128 + n as u128 <= len as u128 {
+                    0
+                } else {
+                    2
+                };
+                assert_eq!(mach_sections::storage(flags, off, n, len), status);
+            }
+        }
+    }
     for (off, v) in [(36, 25u32), (20, 133), (84, 2), (40, 123)] {
         let mut bad = xs.clone();
         bad[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -606,7 +720,7 @@ fn main() {
         }
         counts[k] += 1;
     }
-    assert_eq!(counts, [64, 512, 256, 128, 64]);
+    assert_eq!(counts, [64, 512, 512, 128, 64]);
     println!(
         "{} passed, 0 failed (upstream archive/ELF/Mach-O/PE/fat {:?})",
         counts.iter().sum::<usize>(),

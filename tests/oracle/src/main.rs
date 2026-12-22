@@ -120,6 +120,22 @@ fn describe(data: &[u8]) -> Vec<u8> {
                 );
                 blob(&mut o, s.name().unwrap().as_bytes());
                 blob(&mut o, s.data);
+                for (section, bytes) in s.sections().unwrap() {
+                    blob(&mut o, &section.sectname);
+                    blob(&mut o, &section.segname);
+                    blob(&mut o, section.name().unwrap().as_bytes());
+                    blob(&mut o, section.segname().unwrap().as_bytes());
+                    fields!(
+                        section.addr,
+                        section.size,
+                        section.offset,
+                        section.align,
+                        section.reloff,
+                        section.nreloc,
+                        section.flags
+                    );
+                    blob(&mut o, bytes);
+                }
             }
         }
         Object::Mach(Mach::Fat(f)) => {
@@ -487,6 +503,93 @@ fn relocatable(wide: bool, big: bool, i: u64) -> Vec<u8> {
     f.data
 }
 
+// Native MH_OBJECT sections deliberately include a missing range. Goblin
+// returns empty data in that case. We separately check the storage category.
+fn sectioned(wide: bool, big: bool, i: u64) -> Vec<u8> {
+    let (h, seg, row, w) = if wide {
+        (32, 72, 80, 8)
+    } else {
+        (28, 56, 68, 4)
+    };
+    let cmd = seg + 3 * row;
+    let payload = h + 2 * cmd;
+    let mut f = Fields {
+        data: vec![0; payload],
+        big,
+    };
+    f.put(0, 4, 0xfeedface + wide as u64);
+    f.put(4, 4, if wide { 0x01000007 } else { 7 });
+    f.put(8, 4, 3);
+    f.put(12, 4, 1);
+    f.put(16, 4, 2);
+    f.put(20, 4, (2 * cmd) as u64);
+    for j in 0..2 {
+        let command = h + cmd * j;
+        let base = (if wide { 0x1_0000_0000u64 } else { 0x1000 }) + i * 4096 + 1024 * j as u64;
+        f.put(command, 4, if wide { 25 } else { 1 });
+        f.put(command + 4, 4, cmd as u64);
+        if j == 1 {
+            f.data[command + 8..command + 14].copy_from_slice(b"__ZERO");
+        }
+        let filesize = if j == 0 { 24 } else { 0 };
+        for (k, n) in [base, 256, payload as u64, filesize]
+            .into_iter()
+            .enumerate()
+        {
+            f.put(command + 24 + w * k, w, n);
+        }
+        f.put(command + seg - 16, 4, 3);
+        f.put(command + seg - 12, 4, 1);
+        f.put(command + seg - 8, 4, 3);
+        for k in 0..3 {
+            let ordinal = j * 3 + k;
+            let off = command + seg + row * k;
+            let name = [
+                b"__data".as_slice(),
+                b"1234567890abcdef",
+                b"__missing",
+                b"__bss",
+                b"__common",
+                b"__thread_bss",
+            ][ordinal];
+            f.data[off..off + name.len()].copy_from_slice(name);
+            f.data[off + 16..off + 22].copy_from_slice(if j == 0 { b"__DATA" } else { b"__ZERO" });
+            if k == 0 {
+                f.data[off + 15] = 0x7f;
+            }
+            let m = off + 32 + 2 * w;
+            f.put(off + 32, w, base + 32 * k as u64);
+            let size = [8, 0, 16, 32, 48, 64][ordinal];
+            f.put(
+                off + 32 + w,
+                w,
+                if wide && ordinal == 2 {
+                    0x1_0000_0000 + size
+                } else {
+                    size
+                },
+            );
+            f.put(
+                m,
+                4,
+                if ordinal == 2 {
+                    u32::MAX as u64
+                } else {
+                    payload as u64
+                },
+            );
+            f.put(m + 4, 4, (i + ordinal as u64) % 8);
+            f.put(m + 8, 4, if ordinal == 0 { payload as u64 + 8 } else { 0 });
+            f.put(m + 12, 4, if ordinal == 0 { 2 } else { 0 });
+            let kind = [0, 2, 0, 1, 12, 18][ordinal];
+            f.put(m + 16, 4, kind | 0x10000000 | ((i % 16) << 8));
+        }
+    }
+    f.data.extend(b"metadata");
+    f.data.extend([0; 16]);
+    f.data
+}
+
 fn main() {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut emit = |xs: Vec<u8>| {
@@ -504,6 +607,7 @@ fn main() {
                 emit(elf(wide, big, i));
                 emit(relocatable(wide, big, i));
                 emit(mach(wide, big, i));
+                emit(sectioned(wide, big, i));
             }
             emit(pe(wide, i));
         }

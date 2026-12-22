@@ -12,6 +12,7 @@ rattle_binary(
         "//file_map",
         "//format_view",
         "//mach_meta",
+        "//mach_sections",
         "//pe_meta",
     ],
     o3 = True,

@@ -18,3 +18,8 @@ Return zero at any delimiter	bin_span/src/lib.rt	if b == target { return pos; }	
 Read ELF64 table count from row size	elf_tables/src/lib.rt	u16_at(xs, 60, big), u16_at(xs, 62, big)	u16_at(xs, 58, big), u16_at(xs, 62, big)	goal returns, line 16 : ⟦result ≡ specs.directory xs.now big wide⟧
 Ignore weak binding in import classification	elf_tables/src/lib.rt	(bind == 1 || bind == 2) && value == 0	bind == 1 && value == 0	goal returns, line 55 : ⟦result ≡ specs.attributes info other value⟧
 Use symbol visibility in place of info	elf_tables/src/lib.rt	xs[4], xs[5], u16_at(xs, 6, big)	xs[5], xs[5], u16_at(xs, 6, big)	goal returns, line 47 : ⟦result ≡ specs.symbol xs.now big wide⟧
+Swap Mach-O section and segment name lengths	mach_sections/src/lib.rt	first(sect, 0), first(seg, 0)	first(seg, 0), first(sect, 0)	goal returns-clause-exact, line 14 : ⟦result ≡ specs.names xs.now⟧
+Use Mach-O 64-bit relocation count as offset	mach_sections/src/lib.rt	u32_at(xs, 56, big), u32_at(xs, 60, big), u32_at(xs, 64, big)	u32_at(xs, 60, big), u32_at(xs, 60, big), u32_at(xs, 64, big)	goal returns, line 28 : ⟦result ≡ specs.fields xs.now big wide⟧
+Treat missing Mach-O bytes as a zero-fill section	mach_sections/src/lib.rt	return 2;	return 1;	goal returns-then-size-limit-clause-exact, line 47 : ⟦result ≡ specs.storage flags off size limit⟧
+Use thread-local regular instead of zero-fill	mach_sections/src/lib.rt	kind == 12 || kind == 18	kind == 12 || kind == 17	goal returns-clause-exact, line 37 : ⟦result ≡ specs.attributes flags⟧
+Read Mach-O 64-bit relocation count from offset	mach_sections/src/lib.rt	u32_at(xs, 60, big), u32_at(xs, 64, big)	u32_at(xs, 56, big), u32_at(xs, 64, big)	goal returns, line 28 : ⟦result ≡ specs.fields xs.now big wide⟧

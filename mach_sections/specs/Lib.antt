@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not,
+    take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+use Rattle.bin_span.specs as b
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- Length of the two independently NUL-terminated fields. A full field
+-- without NUL is a valid 16-byte name.
+abbrev pub names : Bytes → Option (ℕ × ℕ)
+names xs = cond (leb 32 (length xs))
+    (Some (b.first (take 16 xs) 0 0, b.first (take 16 (drop 16 xs)) 0 0)) None
+
+-- Common native Section metadata in Goblin's field order. The reserved
+-- values are format-specific and not exposed by the normalized Section.
+abbrev pub fields : Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+fields xs big wide =
+    cond wide
+        (cond (leb 80 (length xs))
+            (Some (b.u64_at xs 32 big, b.u64_at xs 40 big, b.u32_at xs 48 big, b.u32_at xs 52 big,
+                   b.u32_at xs 56 big, b.u32_at xs 60 big, b.u32_at xs 64 big)) None)
+        (cond (leb 68 (length xs))
+            (Some (b.u32_at xs 32 big, b.u32_at xs 36 big, b.u32_at xs 40 big, b.u32_at xs 44 big,
+                   b.u32_at xs 48 big, b.u32_at xs 52 big, b.u32_at xs 56 big)) None)
+
+abbrev pub zero : ℕ → Bool
+zero kind = eqb kind 1 || eqb kind 12 || eqb kind 18
+
+abbrev pub attributes : ℕ → ℕ × ℕ × Bool
+attributes flags = (flags % 256, flags - (flags % 256), zero (flags % 256))
+
+-- Distinguish exactly backed data, zero-fill, and missing file bytes.
+abbrev pub storage : ℕ → ℕ → ℕ → ℕ → ℕ
+storage flags off size limit =
+    cond (zero (flags % 256)) 1 (cond (leb (off + size) limit) 0 2)

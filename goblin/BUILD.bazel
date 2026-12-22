@@ -12,6 +12,7 @@ rattle_library(
         "//file_map",
         "//format_view",
         "//mach_meta",
+        "//mach_sections",
         "//pe_meta",
     ],
 )

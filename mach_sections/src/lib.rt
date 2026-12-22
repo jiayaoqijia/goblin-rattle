@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use bin_span::{first, u32_at, u64_at};
+
+pub fn names(xs: &[u8]) -> Option<(usize, usize)>
+    ensures exact { result ≡ specs.names xs.now }
+    ensures bounds { (v : _) → result ≡ Some v → (v.0 ≤ 16) × (v.1 ≤ 16) }
+{
+    if xs.len() < 32 { return None; }
+    let (sect, rest) = xs.split_at(16);
+    let seg = rest.split_at(16).0;
+    Some((first(sect, 0), first(seg, 0)))
+}
+
+pub fn fields(xs: &[u8], big: bool, wide: bool) -> Option<(u64, u64, u32, u32, u32, u32, u32)>
+    ensures { result ≡ specs.fields xs.now big wide }
+{
+    if wide {
+        if xs.len() < 80 { return None; }
+        Some((u64_at(xs, 32, big), u64_at(xs, 40, big), u32_at(xs, 48, big), u32_at(xs, 52, big),
+            u32_at(xs, 56, big), u32_at(xs, 60, big), u32_at(xs, 64, big)))
+    } else {
+        if xs.len() < 68 { return None; }
+        Some((u32_at(xs, 32, big) as u64, u32_at(xs, 36, big) as u64, u32_at(xs, 40, big),
+            u32_at(xs, 44, big), u32_at(xs, 48, big), u32_at(xs, 52, big), u32_at(xs, 56, big)))
+    }
+}
+
+/// Low-byte type, masked attributes, and zero-fill predicate.
+pub fn attributes(flags: u32) -> (u8, u32, bool)
+    ensures exact { result ≡ specs.attributes flags }
+    ensures partition { result.0 + result.1 ≡ flags }
+{
+    let kind = flags % 256;
+    (kind as u8, flags - kind, kind == 1 || kind == 12 || kind == 18)
+}
+
+/// 0 file-backed, 1 zero-fill, 2 unavailable. A zero-fill offset is ignored.
+pub fn storage(flags: u32, off: u32, size: u64, limit: usize) -> u8
+    ensures exact { result ≡ specs.storage flags off size limit }
+    ensures backed { result ≡ 0 → off + size ≤ limit }
+    ensures truncated { result ≡ 2 → limit < off + size }
+{
+    if attributes(flags).2 { return 1; }
+    if off as usize > limit || size > (limit - off as usize) as u64 { return 2; }
+    0
+}

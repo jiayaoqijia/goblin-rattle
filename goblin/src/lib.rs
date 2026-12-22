@@ -338,6 +338,7 @@ pub struct MachO<'a> {
     pub flags: u32,
     pub load_commands: Vec<LoadCommand<'a>>,
     pub segments: Vec<Segment<'a>>,
+    section_tables: Vec<&'a [u8]>,
     file: &'a [u8],
 }
 
@@ -354,6 +355,7 @@ impl<'a> MachO<'a> {
         let mut region = span(xs, if wide { 32 } else { 28 }, size as usize)?;
         let mut load_commands = Vec::new();
         let mut segments = Vec::new();
+        let mut section_tables = Vec::new();
         for _ in 0..count {
             let (cmd, n) = mach_meta::command(region, big)?;
             if n % (if wide { 8 } else { 4 }) != 0 {
@@ -366,14 +368,8 @@ impl<'a> MachO<'a> {
                 }
                 let (vmaddr, vmsize, fileoff, filesize, maxprot, initprot, nsects, flags) =
                     mach_meta::segment(bytes, big, wide)?;
-                let required = if wide {
-                    72 + nsects as usize * 80
-                } else {
-                    56 + nsects as usize * 68
-                };
-                if required > n {
-                    return None;
-                }
+                let (start, stride) = if wide { (72, 80) } else { (56, 68) };
+                section_tables.push(records(bytes, start, nsects, stride)?);
                 let name = field_name(span(bytes, 8, 16)?);
                 let data = if filesize == 0 {
                     &xs[..0]
@@ -408,6 +404,7 @@ impl<'a> MachO<'a> {
             flags,
             load_commands,
             segments,
+            section_tables,
             file: xs,
         })
     }
@@ -430,6 +427,98 @@ impl<'a> MachO<'a> {
                 s.filesize,
             )
         })
+    }
+}
+
+/// Data backing as declared by a native Mach-O section. Keep an empty
+/// file slice distinct from zero-fill or an unavailable byte range.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum MachData<'a> {
+    File(&'a [u8]),
+    ZeroFill,
+    Truncated,
+}
+
+/// Original fixed-width fields and normalized metadata within one segment.
+#[derive(Debug)]
+pub struct MachSection<'a> {
+    pub sectname: &'a [u8],
+    pub segname: &'a [u8],
+    pub addr: u64,
+    pub size: u64,
+    pub offset: u32,
+    pub align: u32,
+    pub reloff: u32,
+    pub nreloc: u32,
+    pub flags: u32,
+    pub data: MachData<'a>,
+    pub relocation_bytes: Option<&'a [u8]>,
+    names: (&'a [u8], &'a [u8]),
+}
+
+impl<'a> MachSection<'a> {
+    pub fn name(&self) -> Option<&'a str> {
+        std::str::from_utf8(self.names.0).ok()
+    }
+    pub fn segname(&self) -> Option<&'a str> {
+        std::str::from_utf8(self.names.1).ok()
+    }
+    pub fn section_type(&self) -> u8 {
+        mach_sections::attributes(self.flags).0
+    }
+    pub fn attributes(&self) -> u32 {
+        mach_sections::attributes(self.flags).1
+    }
+    pub fn is_zero_fill(&self) -> bool {
+        mach_sections::attributes(self.flags).2
+    }
+}
+
+impl<'a> MachO<'a> {
+    /// Read sections for one segment, by segment order rather than command index.
+    /// Names belong to the section record itself, even if the segment is unnamed.
+    /// A missing section body never falls back to adjacent data.
+    pub fn sections(&self, index: usize) -> Option<Vec<MachSection<'a>>> {
+        let rows = *self.section_tables.get(index)?;
+        let (_, big, wide) = format_view::identify(self.file)?;
+        let stride = if wide { 80 } else { 68 };
+        if rows.len() / stride > MAX_RECORDS {
+            return None;
+        }
+        let mut out = Vec::new();
+        for row in rows.chunks_exact(stride) {
+            let (name_len, seg_len) = mach_sections::names(row)?;
+            let sectname = span(row, 0, 16)?;
+            let segname = span(row, 16, 16)?;
+            let names = (sectname.get(..name_len)?, segname.get(..seg_len)?);
+            let (addr, size, offset, align, reloff, nreloc, flags) =
+                mach_sections::fields(row, big, wide)?;
+            let data = match mach_sections::storage(flags, offset, size, self.file.len()) {
+                0 => MachData::File(span(self.file, offset as usize, size as usize)?),
+                1 => MachData::ZeroFill,
+                _ => MachData::Truncated,
+            };
+            let relocation_bytes = if nreloc == 0 {
+                Some(&self.file[..0])
+            } else {
+                records(self.file, reloff as usize, nreloc, 8)
+            };
+            out.push(MachSection {
+                sectname,
+                segname,
+                addr,
+                size,
+                offset,
+                align,
+                reloff,
+                nreloc,
+                flags,
+                data,
+                relocation_bytes,
+                names,
+            });
+        }
+        Some(out)
     }
 }
 

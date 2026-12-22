@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(name = "mach_sections", visibility = ["//visibility:public"], deps = ["@rattle//library/std", "//bin_span"])
